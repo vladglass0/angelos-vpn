@@ -212,6 +212,7 @@ def build_config(socks, api, host, dns, apps, domains, kill, hy=None, mihomo=Fal
         for ip in resolve_v4(hy["server"]):
             rules.append({"ip_cidr": [ip + "/32"], "outbound": "direct"})
         rules.append({"action": "hijack-dns", "port": 53})
+        rules.append({"action": "sniff"})
         rules.append({"ip_is_private": True, "outbound": "direct"})
         if domains:
             rules.append({"domain_suffix": domains, "outbound": "direct"})
@@ -246,7 +247,6 @@ def build_config(socks, api, host, dns, apps, domains, kill, hy=None, mihomo=Fal
                 "auto_route": True,
                 "strict_route": bool(kill),
                 "stack": "gvisor",
-                "sniff": True,
             }],
             "outbounds": [
                 {
@@ -289,6 +289,7 @@ def build_config(socks, api, host, dns, apps, domains, kill, hy=None, mihomo=Fal
     # that feeds the connection to the DNS module — so the port filter is mandatory, or
     # ordinary TCP would be parsed as a DNS message and stall forever.
     rules.append({"action": "hijack-dns", "port": 53})
+    rules.append({"action": "sniff"})
     rules.append({"ip_is_private": True, "outbound": "direct"})
     if domains:
         rules.append({"domain_suffix": domains, "outbound": "direct"})
@@ -327,8 +328,6 @@ def build_config(socks, api, host, dns, apps, domains, kill, hy=None, mihomo=Fal
             # gvisor does TCP inside sing-box; "mixed" leans on the kernel redirect rules,
             # which silently swallowed every connection on this box.
             "stack": "gvisor",
-            "sniff": True,
-            **({"sniff_override_destination": True} if mihomo else {}),
         }],
         "outbounds": [
             {"type": "socks", "tag": "proxy", "server": "127.0.0.1",

@@ -536,7 +536,7 @@ Singleton {
     }
 
     // ---- connect / disconnect -------------------------------------------------
-    function connect() {
+    function connect(binsChecked) {
         log("connect request: mode=" + mode + " status=" + status + " server=" + currentName);
         if (status === "on" || status === "connecting") {
             // A stop may be in flight: the core has been asked to die but has not exited yet,
@@ -555,6 +555,16 @@ Singleton {
                 refresh();
             else
                 message = tr("Добавь подписку", "Add a subscription");
+            return;
+        }
+        if (mode === "tun" && !singBoxPath) {
+            if (binsChecked !== true) {
+                findBins.retryConnect = true;
+                findBins.running = true;
+            } else {
+                fail(tr("Не найден sing-box. Установи его для TUN или выбери режим прокси.",
+                        "sing-box is missing. Install it for TUN or switch to proxy mode."));
+            }
             return;
         }
         if (clashProfile && !mihomoPath) {
@@ -1343,7 +1353,7 @@ gsettings set org.gnome.system.proxy.https port \"$7\" 2>/dev/null; true",
             attach(plugin);
         refreshHelper();
         settingsOpen = true;
-        if (!servers.length && activeSub && !loadingSub)
+        if (!servers.length && !clashProfile && activeSub && !loadingSub)
             refresh();
     }
     function closeSettings() {
@@ -1375,11 +1385,16 @@ gsettings set org.gnome.system.proxy.https port \"$7\" 2>/dev/null; true",
     // quietly producing an empty StdioCollector at connect time.
     Process {
         id: findBins
+        property bool retryConnect: false
         command: ["python3", plugDir + "findbins.py"]
         stdout: StdioCollector {
             id: findBinsOut
         }
         onExited: code => {
+            if (retryConnect) {
+                retryConnect = false;
+                Qt.callLater(root.connect, true);
+            }
             if (code !== 0) {
                 root.log("could not run findbins.py (exit " + code + ")");
                 return;
