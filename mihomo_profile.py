@@ -57,7 +57,8 @@ def main(args):
         print("Clash subscriptions require python3-yaml", file=sys.stderr)
         return 2
     try:
-        cmd = ["sh", str(Path(__file__).with_name("fetch.sh")), *args, "Clash.Meta"]
+        # Some providers use the client name to select a subscription format.
+        cmd = ["sh", str(Path(__file__).with_name("fetch.sh")), *args, "koala-clash/1.6.1"]
         response = subprocess.run(cmd, stdout=subprocess.PIPE, check=False)
         if response.returncode:
             return response.returncode

@@ -41,22 +41,37 @@ fi
 echo "angelos-fetch resolve" >&2
 ips=$(getent ahostsv4 "$host" 2>/dev/null | awk '{print $1}' | sort -u)
 [ -n "$ips" ] || ips=$(getent hosts "$host" 2>/dev/null | awk '{print $1}' | sort -u)
-[ -n "$ips" ] || ips="$host"
+[ -n "$ips" ] || ips=auto
 total=$(printf '%s\n' $ips | grep -c .)
 [ "$total" -gt 0 ] || total=1
 
+# Buffer each response separately so a failed transfer cannot prefix the next
+# attempt's body with a fragment of YAML or JSON.
+body=$(mktemp) || exit 2
+trap 'rm -f -- "$body"' EXIT
+trap 'exit 1' HUP INT TERM
+
 fetch_ip() {
-    # -L: a 302 is not an HTTP error, so curl without it exits 0 and hands back the redirect
-    # body — usually empty. The plugin then parsed "" and reported "subscription not
-    # recognised" with no reason attached, while the provider was perfectly reachable. A
-    # provider that moved its subscription URL would look like a broken plugin.
-    if [ -n "$hw" ]; then
-        curl -fsSL --connect-timeout 8 --max-time 40 -A "$agent" \
-            -H "X-HWID: $hw" --resolve "$host:$port:$1" -D "$hdr" "$url" 2>/dev/null
-    else
-        curl -fsSL --connect-timeout 8 --max-time 40 -A "$agent" \
-            --resolve "$host:$port:$1" -D "$hdr" "$url" 2>/dev/null
+    addr="$1"
+    set --
+    if [ "$addr" != auto ]; then
+        case "$addr" in *:*) addr="[$addr]" ;; esac
+        set -- --resolve "$host:$port:$addr"
     fi
+    if [ -n "$hw" ]; then
+        set -- "$@" -H "X-HWID: $hw"
+    fi
+    status=$(curl -fsL --proto-redir =http,https --connect-timeout 8 --max-time 40 \
+        -A "$agent" "$@" -D "$hdr" -o "$body" -w '%{http_code}' -- "$url")
+    curl_code=$?
+    if [ "$curl_code" -eq 0 ]; then
+        cat -- "$body"
+        return $?
+    fi
+    case "$status" in
+        [45][0-9][0-9]) http_error="$status" ;;
+    esac
+    return "$curl_code"
 }
 
 round=0
@@ -71,4 +86,9 @@ while [ "$round" -lt 2 ]; do
     done
     round=$((round + 1))
 done
+if [ -n "$http_error" ]; then
+    echo "HTTP $http_error" >&2
+else
+    echo "curl $curl_code" >&2
+fi
 exit 1
