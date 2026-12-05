@@ -35,7 +35,7 @@ PIDFILE = os.path.join(RUNDIR, "sing-box.pid")
 LOGFILE = os.path.join(RUNDIR, "sing-box.log")
 
 USAGE = ("usage: angelos-vpn up <socksPort> <apiPort> <host> <dns> <appsCsv> <domainsCsv> "
-         "<killSwitch> [<singBoxPath>] [<hyCredentialsFile>] | down | status | diag [host] | guard")
+         "<killSwitch> [<singBoxPath>] [<hyCredentialsFile>] [mihomo] | down | status | diag [host] | guard")
 
 
 def fail(msg, code=2):
@@ -201,7 +201,7 @@ def tun_address():
     return "172.30.0.1/30"
 
 
-def build_config(socks, api, host, dns, apps, domains, kill, hy=None):
+def build_config(socks, api, host, dns, apps, domains, kill, hy=None, mihomo=False):
     # Hysteria mode: sing-box is both the tunnel and the proxy, so no Xray runs at all and
     # nothing listens on the SOCKS/HTTP ports — every packet comes straight off the TUN into
     # the Hysteria2 outbound. `hy` is the credential dict the plugin wrote to a file we can
@@ -279,7 +279,7 @@ def build_config(socks, api, host, dns, apps, domains, kill, hy=None):
             },
         }
 
-    rules = [{"process_name": ["xray"], "outbound": "direct"}]
+    rules = [{"process_name": ["mihomo" if mihomo else "xray"], "outbound": "direct"}]
     for ip in resolve_v4(host):
         rules.append({"ip_cidr": [ip + "/32"], "outbound": "direct"})
     # sing-box 1.11+ hijacks DNS only when asked explicitly. Without this the queries the
@@ -300,7 +300,8 @@ def build_config(socks, api, host, dns, apps, domains, kill, hy=None):
     # would have loaded it through the tunnel. Answer UDP 443 with port-unreachable AFTER
     # the direct exemptions above, so browsers fall back to TCP at once and apps marked
     # direct keep their QUIC on the physical interface.
-    rules.append({"port": 443, "network": "udp", "action": "reject"})
+    if not mihomo:
+        rules.append({"port": 443, "network": "udp", "action": "reject"})
     return {
         "log": {"level": "info", "timestamp": True, "output": LOGFILE},
         "dns": {
@@ -327,6 +328,7 @@ def build_config(socks, api, host, dns, apps, domains, kill, hy=None):
             # which silently swallowed every connection on this box.
             "stack": "gvisor",
             "sniff": True,
+            **({"sniff_override_destination": True} if mihomo else {}),
         }],
         "outbounds": [
             {"type": "socks", "tag": "proxy", "server": "127.0.0.1",
@@ -499,7 +501,7 @@ def read_hy_file(path):
 
 
 def parse_up_args(argv):
-    if len(argv) not in (7, 8, 9):
+    if len(argv) not in (7, 8, 9, 10):
         fail(USAGE)
     socks = valid_port(argv[0])
     api = valid_port(argv[1])
@@ -519,13 +521,16 @@ def parse_up_args(argv):
     # optional: a file holding the Hysteria credentials. Its presence is what selects the
     # sing-box-only mode; every field is re-validated here because this runs as root and the
     # file is written by the user.
+    mihomo = len(argv) == 10
+    if mihomo and (argv[8] or argv[9] != "mihomo"):
+        fail(USAGE)
     hy = read_hy_file(argv[8] if len(argv) >= 9 else "")
-    return socks, api, host, dns, apps, domains, kill, sb, hy
+    return socks, api, host, dns, apps, domains, kill, sb, hy, mihomo
 
 
 def cmd_up(argv):
-    socks, api, host, dns, apps, domains, kill, sb, hy = parse_up_args(argv)
-    cfg = build_config(socks, api, host, dns, apps, domains, kill, hy)
+    socks, api, host, dns, apps, domains, kill, sb, hy, mihomo = parse_up_args(argv)
+    cfg = build_config(socks, api, host, dns, apps, domains, kill, hy, mihomo)
     stop_running()
     os.makedirs(RUNDIR, mode=0o700, exist_ok=True)
     # makedirs leaves an existing directory's mode alone, so an older or pre-created

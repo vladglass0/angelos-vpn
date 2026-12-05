@@ -67,7 +67,10 @@ def find(name, extra):
 
 
 def main():
-    out = {"xray": "", "singbox": "", "deps": {}, "missing": []}
+    out = {"xray": "", "singbox": "",
+           "mihomo": shutil.which("mihomo") or find("mihomo", [
+               "/opt/Koala.Clash/resources/sidecar/mihomo",
+           ]), "deps": {}, "missing": []}
     for key, extra in ENGINES.items():
         path = find(key, extra)
         out[key] = path

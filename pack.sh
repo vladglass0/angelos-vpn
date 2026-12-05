@@ -31,9 +31,9 @@ files="manifest.json qmldir README.md LICENSE
 Vpn.qml Main.qml Settings.qml SettingsPanel.qml SettingsWindow.qml
 DesktopWidget.qml BarWidget.qml
 PageAbout.qml PageConnection.qml PageHelper.qml PageLogs.qml PageServers.qml
-PageSplit.qml PageSubscriptions.qml
+PageSplit.qml PageSubscriptions.qml PageProxyGroups.qml
 Subscriptions.js Fmt.js
-probe.py findbins.py fetch.sh
+probe.py findbins.py fetch.sh mihomo_profile.py
 privileged/angelos-vpn privileged/install.sh privileged/org.angelos.vpn.policy
 test/test_probe.py test/probe_deadline.py test/test_subscriptions.js
   test/protocol_matrix.js test/test_helper_config.py"

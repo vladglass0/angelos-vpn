@@ -279,6 +279,25 @@ provider's servers on purpose — it answers "does this server actually carry tr
 python3 test/test_all_servers.py 3 6   # every server in the active subscription, live
 ```
 
+## Clash / Mihomo proxy groups
+
+In **Subscriptions**, enable **Clash / Mihomo (proxy groups)** before adding
+a link that serves a Clash YAML profile. Connect, then open **Groups** to
+choose a node, another group or `DIRECT` wherever the profile offers that
+choice. Mihomo applies the profile's rules and remembers group selections
+per subscription. HTTP and inline proxy/rule providers are supported.
+
+Clash subscriptions require `python3-yaml` and Mihomo. The plugin also detects
+the Mihomo binary bundled with Koala Clash under `/opt/Koala.Clash`.
+Fortuna/Happ links continue to use their existing subscription format.
+
+In proxy mode, apps send traffic to the local Mihomo HTTP or SOCKS port. In
+TUN mode, the helper passes traffic from sing-box to Mihomo over SOCKS.
+Use the updated TUN helper for that mode. With an older installation, remove
+and install the helper again from the **TUN** tab. App-based split tunneling
+is handled by sing-box because Mihomo sees the local SOCKS connection.
+DNS and TUN settings come from angelOS VPN.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).

@@ -9,12 +9,13 @@
 #   angelos-fetch resolve          resolving the host name
 #   angelos-fetch try <i> <n>      trying address i of n
 #
-# Usage: fetch.sh <url> <headers-file> [hwid]
+# Usage: fetch.sh <url> <headers-file> [hwid] [user-agent]
 #   stdout = subscription body, exit 0 on success.
 
 url="$1"
 hdr="$2"
 hw="$3"
+agent="${4:-v2rayNG/1.8.5}"
 [ -n "$url" ] || exit 2
 # http(s) only. curl also services file://, dict://, gopher:// and friends, and this script
 # writes whatever comes back into the subscription cache — so an unchecked URL would be a
@@ -50,10 +51,10 @@ fetch_ip() {
     # recognised" with no reason attached, while the provider was perfectly reachable. A
     # provider that moved its subscription URL would look like a broken plugin.
     if [ -n "$hw" ]; then
-        curl -fsSL --connect-timeout 8 --max-time 40 -A "v2rayNG/1.8.5" \
+        curl -fsSL --connect-timeout 8 --max-time 40 -A "$agent" \
             -H "X-HWID: $hw" --resolve "$host:$port:$1" -D "$hdr" "$url" 2>/dev/null
     else
-        curl -fsSL --connect-timeout 8 --max-time 40 -A "v2rayNG/1.8.5" \
+        curl -fsSL --connect-timeout 8 --max-time 40 -A "$agent" \
             --resolve "$host:$port:$1" -D "$hdr" "$url" 2>/dev/null
     fi
 }

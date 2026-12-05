@@ -1,1 +1,13 @@
 singleton Vpn 1.0 Vpn.qml
+BarWidget 1.0 BarWidget.qml
+DesktopWidget 1.0 DesktopWidget.qml
+PageAbout 1.0 PageAbout.qml
+PageConnection 1.0 PageConnection.qml
+PageHelper 1.0 PageHelper.qml
+PageLogs 1.0 PageLogs.qml
+PageProxyGroups 1.0 PageProxyGroups.qml
+PageServers 1.0 PageServers.qml
+PageSplit 1.0 PageSplit.qml
+PageSubscriptions 1.0 PageSubscriptions.qml
+SettingsPanel 1.0 SettingsPanel.qml
+SettingsWindow 1.0 SettingsWindow.qml

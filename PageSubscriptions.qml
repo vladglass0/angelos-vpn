@@ -15,6 +15,7 @@ Column {
 
     // which subscription's secret URL is currently shown in full (none by default)
     property string revealed: ""
+    property bool clashProfile: false
     // scheme + host + "/…last few chars": enough to tell two links apart, not enough to use
     function maskUrl(u) {
         if (!u)
@@ -70,6 +71,13 @@ Column {
             placeholder: I18n.t("HWID устройства (оставь пустым — подставится свой)", "Device HWID (leave empty to use this machine's)")
             text: ""
         }
+        SettingRow {
+            label: I18n.t("Clash / Mihomo (группы прокси)", "Clash / Mihomo (proxy groups)")
+            PxToggle {
+                checked: root.clashProfile
+                onToggled: checked => root.clashProfile = checked
+            }
+        }
         RowLayout {
             width: parent.width
             spacing: Skin.px(8)
@@ -101,7 +109,7 @@ Column {
     function addSubscription() {
         if (urlField.text.trim().length === 0)
             return;
-        Vpn.addSub(urlField.text, nameField.text, hwidField.text);
+        Vpn.addSub(urlField.text, nameField.text, hwidField.text, root.clashProfile);
         urlField.text = "";
         nameField.text = "";
         hwidField.text = "";

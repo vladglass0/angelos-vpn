@@ -23,7 +23,7 @@ Column {
         },
         {
             "id": "servers",
-            "label": I18n.t("Серверы", "Servers"),
+            "label": Vpn.clashProfile || Vpn.mihomoSession ? I18n.t("Группы", "Groups") : I18n.t("Серверы", "Servers"),
             "icon": "wifi"
         },
         {
@@ -68,7 +68,7 @@ Column {
         id: page
         width: parent.width
         height: item ? item.implicitHeight : 0
-        sourceComponent: root.tab === "connection" ? connC : root.tab === "servers" ? srvC : root.tab === "subs" ? subC : root.tab === "split" ? splitC : root.tab === "helper" ? helperC : root.tab === "logs" ? logsC : aboutC
+        sourceComponent: root.tab === "connection" ? connC : root.tab === "servers" ? (Vpn.clashProfile || Vpn.mihomoSession ? groupsC : srvC) : root.tab === "subs" ? subC : root.tab === "split" ? splitC : root.tab === "helper" ? helperC : root.tab === "logs" ? logsC : aboutC
     }
 
     // Only PageAbout reads the plugin context (for the version). Passing it to every page as
@@ -78,6 +78,10 @@ Column {
         id: connC
         PageConnection {
         }
+    }
+    Component {
+        id: groupsC
+        PageProxyGroups {}
     }
     Component {
         id: srvC

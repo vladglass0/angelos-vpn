@@ -224,6 +224,15 @@ Singleton {
     property var servers: []
     property var userinfo: ({})            // sub id -> {upload, download, total, expire}
     property var _configs: []
+    property var _mihomoProfile: null
+    property string _mihomoHome: ""
+    property var _mihomoGroupNames: []
+    property string mihomoPath: ""
+    property var proxyGroups: []
+    property string groupError: ""
+    readonly property bool clashProfile: !!_mihomoProfile
+    readonly property bool mihomoSession: _mihomoHome !== ""
+    readonly property bool changingGroup: groupSelect.running
     property real upSpeed: 0
     property real downSpeed: 0
     property real totalUp: 0
@@ -289,7 +298,7 @@ Singleton {
     readonly property bool connected: status === "on"
     readonly property bool busy: status === "connecting"
     readonly property var currentServer: (selectedIndex >= 0 && selectedIndex < servers.length) ? servers[selectedIndex] : null
-    readonly property string currentName: currentServer ? currentServer.name : tr("Нет сервера", "No server")
+    readonly property string currentName: currentServer ? currentServer.name : clashProfile && activeSub ? activeSub.name : tr("Нет сервера", "No server")
     readonly property var activeSub: {
         for (var i = 0; i < subs.length; i++)
             if (subs[i].id === activeSubId)
@@ -342,15 +351,56 @@ Singleton {
     function loadCache() {
         if (!activeSub)
             return;
+        cacheRead.sub = activeSub;
         cacheRead.command = ["cat", cacheDir + "/sub-" + activeSub.id + ".json"];
         cacheRead.running = true;
     }
 
     function afterConfigs() {
-        if (_autoPending) {
+        if (_autoPending && !findBins.running && (servers.length || clashProfile)) {
             _autoPending = false;
             Qt.callLater(connect);
         }
+    }
+
+    function loadSubscriptionBody(sub, body) {
+        if (sub.clash) {
+            try {
+                var profile = JSON.parse(body);
+                if (!Array.isArray(profile["proxy-groups"]) || !profile["proxy-groups"].length)
+                    throw new Error("Missing proxy groups");
+                _mihomoProfile = profile;
+                _configs = [];
+                servers = [];
+                selectedIndex = 0;
+                return true;
+            } catch (e) {
+                message = tr("Профиль Clash не распознан", "Clash profile not recognized");
+                return false;
+            }
+        }
+        var result = Sub.parseSubscription(body);
+        if (!result.configs.length) {
+            var why = "";
+            if (result.kind === "json-error")
+                why = tr(" · повреждённый JSON", " · invalid JSON");
+            else if (result.kind === "bad-base64")
+                why = tr(" · формат не распознан", " · unrecognized format");
+            else if (result.kind === "empty-list")
+                why = tr(" · список ссылок пуст", " · the link list is empty");
+            else if (result.kind === "unsupported")
+                why = tr(" · неподдерживаемые протоколы", " · unsupported protocols");
+            message = tr("Подписка не распознана", "Subscription not recognized") + why
+                + (result.unsupported ? " (" + result.unsupported + ")" : "");
+            log("subscription not recognized: kind=" + result.kind + (result.error ? " " + result.error : ""));
+            return false;
+        }
+        _mihomoProfile = null;
+        _configs = result.configs;
+        servers = Sub.serversFrom(result.configs);
+        if (selectedIndex >= servers.length)
+            selectedIndex = 0;
+        return true;
     }
 
     // ---- subscriptions --------------------------------------------------------
@@ -360,7 +410,7 @@ Singleton {
             message = tr("Сначала добавь подписку", "Add a subscription first");
             return;
         }
-        if (fetchProc.running) {
+        if (loadingSub || fetchProc.running) {
             // never drop a request: run it right after the one in flight
             _queuedSub = s;
             return;
@@ -374,7 +424,9 @@ Singleton {
         _fetchSub = s;
         var h = (s.hwid || hwid || "").trim();
         // fetch.sh walks every resolved IPv4 and retries: one of Fortuna's A-records is often dead
-        fetchProc.command = ["sh", plugDir + "fetch.sh", s.url, cacheDir + "/sub-" + s.id + ".hdr", h];
+        var fetch = s.clash ? ["python3", plugDir + "mihomo_profile.py"] : ["sh", plugDir + "fetch.sh"];
+        fetchProc.command = fetch.concat([s.url, cacheDir + "/sub-" + s.id + ".hdr", h]);
+        fetchProc.errorLine = "";
         fetchProc.running = true;
     }
 
@@ -407,7 +459,7 @@ Singleton {
         subCacheWrite.running = true;
     }
 
-    function addSub(url, name, hw) {
+    function addSub(url, name, hw, clash) {
         url = (url || "").trim();
         if (!url)
             return;
@@ -423,7 +475,8 @@ Singleton {
             "id": "s" + Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36),
             "name": (name || "").trim() || tr("Подписка", "Subscription"),
             "url": url,
-            "hwid": (hw || "").trim() || hwid
+            "hwid": (hw || "").trim() || hwid,
+            "clash": !!clash
         };
         subs = subs.concat([s]);
         put("subs", subs);
@@ -434,6 +487,7 @@ Singleton {
         refresh(s);
     }
     function removeSub(id) {
+        var oldActive = activeSubId;
         subs = subs.filter(function (s) {
             return s.id !== id;
         });
@@ -442,9 +496,12 @@ Singleton {
             activeSubId = subs.length ? subs[0].id : "";
             put("activeSubId", activeSubId);
         }
-        if (!subs.length) {
+        if (oldActive === id) {
             servers = [];
             _configs = [];
+            _mihomoProfile = null;
+            if (activeSub)
+                refresh(activeSub);
         }
         // a deleted subscription must stop being live data: drop its cached body (it holds
         // the server list with the real UUIDs) and stop an in-flight fetch from resurrecting it
@@ -464,6 +521,7 @@ Singleton {
         put("selectedIndex", 0);
         servers = [];
         _configs = [];
+        _mihomoProfile = null;
         for (var i = 0; i < subs.length; i++)
             if (subs[i].id === id) { refresh(subs[i]); return; }
     }
@@ -492,11 +550,15 @@ Singleton {
             }
             return;
         }
-        if (!servers.length) {
+        if (!servers.length && !clashProfile) {
             if (activeSub)
                 refresh();
             else
                 message = tr("Добавь подписку", "Add a subscription");
+            return;
+        }
+        if (clashProfile && !mihomoPath) {
+            fail(tr("Для подписки Clash установи Mihomo или Koala Clash.", "Install Mihomo or Koala Clash to use a Clash subscription."));
             return;
         }
         if (selectedIndex < 0 || selectedIndex >= _configs.length)
@@ -534,6 +596,39 @@ Singleton {
         // reader checks against, so the mismatch is caught rather than acted on.
         _connectIndex = selectedIndex;
         _disconnecting = false;
+        _mihomoHome = "";
+        proxyGroups = [];
+        groupError = "";
+        if (clashProfile) {
+            _mihomoHome = cacheDir + "/mihomo-" + activeSubId;
+            _mihomoGroupNames = _mihomoProfile["proxy-groups"].map(group => group.name);
+            var profile = Object.assign({}, _mihomoProfile, {
+                "mode": "rule",
+                "log-level": "warning",
+                "socks-port": socksPort,
+                "port": httpPort,
+                "allow-lan": false,
+                "bind-address": "127.0.0.1",
+                "external-controller-unix": _mihomoHome + "/api.sock",
+                "profile": { "store-selected": true },
+                "sniffer": {
+                    "enable": true,
+                    "parse-pure-ip": true,
+                    "sniff": { "HTTP": {}, "TLS": {}, "QUIC": {} }
+                }
+            });
+            var write = writeFileCmd(runPath, JSON.stringify(profile), false);
+            var prepare = 'mkdir -p -m 700 "$1" && chmod 700 "$1" || exit 1; ';
+            if (mihomoPath === "/opt/Koala.Clash/resources/sidecar/mihomo") {
+                prepare += 'for file in country.mmdb ASN.mmdb geoip.dat geosite.dat; do '
+                    + '[ -e "$1/$file" ] || cp --reflink=auto "/opt/Koala.Clash/resources/files/$file" "$1/$file" || exit 1; done; ';
+            }
+            write[2] = prepare + "shift; " + write[2];
+            write.splice(4, 0, _mihomoHome);
+            runWrite.command = write;
+            runWrite.running = true;
+            return;
+        }
         // Hysteria runs on sing-box itself, so in TUN mode there is no core to start at all:
         // the helper brings up the tunnel with the Hysteria outbound already wired in. Starting
         // Xray as well would leave a second process holding the same port range, and its own
@@ -599,6 +694,8 @@ Singleton {
                 return;
             }
             downProc.running = true;
+        } else if (runWrite.running) {
+            _disconnecting = true;
         } else {
             stopCore();
         }
@@ -633,6 +730,8 @@ Singleton {
         // no connect is in flight any more; a stale index here would make the next guard
         // compare against a server that has nothing to do with this stop
         _connectIndex = -1;
+        _mihomoHome = "";
+        proxyGroups = [];
         // Likewise the disconnect flag. It is set the moment the user asks to stop and the
         // pipeline steps clear it as they abandon themselves — but finishStop is also reached
         // by the ordinary disconnect, where no pipeline step ever runs to clear it. It then
@@ -766,6 +865,7 @@ Singleton {
     Component.onDestruction: shutdown()
     function finalizeOn() {
         status = "on";
+        refreshProxyGroups();
         log("connected: mode=" + mode + " server=" + currentName);
         message = "";
         startStats();
@@ -782,7 +882,7 @@ Singleton {
         }
         // TUN takes over the whole system: check that traffic actually flows, and if not,
         // bring it straight down again instead of leaving the machine without internet
-        if (mode === "tun") {
+        if (mode === "tun" && !mihomoSession) {
             _healthTries = 0;
             healthTimer.restart();
         }
@@ -837,7 +937,7 @@ Singleton {
         // the tunnel that depends on it. For Hysteria the same moment would pair the new
         // server with the previous one's password.
         var s = currentServer || {};
-        if (_connectIndex >= 0 && s.index !== _connectIndex) {
+        if (!mihomoSession && _connectIndex >= 0 && s.index !== _connectIndex) {
             log("server changed mid-connect; dropping it (wanted " + _connectIndex
                 + ", now " + s.index + ")");
             dropHyCreds();
@@ -847,7 +947,7 @@ Singleton {
         }
         message = tr("Поднимаю TUN…", "Bringing up the TUN…");
         var args = ["pkexec", helperPath, "up",
-            String(socksPort), String(apiPort), (s.host || ""), dns,
+            String(socksPort), String(apiPort), mihomoSession ? "127.0.0.1" : (s.host || ""), dns,
             (splitOn ? directApps.join(",") : ""),
             (splitOn ? directDomains.join(",") : ""),
             (killSwitch ? "1" : "0"),
@@ -856,7 +956,9 @@ Singleton {
         // The ninth argument exists only for Hysteria: the helper treats the file as the
         // instruction to build a sing-box config with a Hysteria outbound instead of Xray,
         // and deletes the file as soon as it has read it.
-        if ((s.engine || "xray") === "sing-box")
+        if (mihomoSession)
+            args.push("", "mihomo");
+        else if ((s.engine || "xray") === "sing-box")
             args.push(hyCredPath);
         upProc.command = args;
         upProc.running = true;
@@ -881,7 +983,9 @@ Singleton {
         // Hysteria in TUN mode has no Xray — sing-box is the whole tunnel — so its numbers
         // come from sing-box's clash API instead, which reports the same cumulative totals.
         // In proxy mode that server still goes through Xray, so it keeps the Xray query.
-        if (mode === "tun" && (currentServer || {}).engine === "sing-box")
+        if (mihomoSession)
+            statsProc.command = controllerCommand("/connections");
+        else if (mode === "tun" && (currentServer || {}).engine === "sing-box")
             statsProc.command = ["curl", "-s", "-m", "4",
                 "http://127.0.0.1:" + apiPort + "/connections"];
         else
@@ -890,6 +994,67 @@ Singleton {
         statsTimer.running = true;
         if (!statsProc.running)
             statsProc.running = true;
+    }
+
+    function controllerCommand(endpoint) {
+        return ["curl", "-fsS", "--max-time", "4", "--unix-socket", _mihomoHome + "/api.sock",
+            "--noproxy", "*", "http://localhost" + endpoint];
+    }
+    function refreshProxyGroups() {
+        if (status !== "on" || !mihomoSession || groupRead.running || groupSelect.running)
+            return;
+        groupRead.home = _mihomoHome;
+        groupRead.command = controllerCommand("/proxies");
+        groupRead.running = true;
+    }
+    function selectGroupMember(group, member) {
+        if (status !== "on" || !mihomoSession || groupSelect.running)
+            return;
+        groupError = "";
+        groupSelect.home = _mihomoHome;
+        groupSelect.command = controllerCommand("/proxies/" + encodeURIComponent(group))
+            .concat(["-X", "PUT", "-H", "Content-Type: application/json", "--data", JSON.stringify({ "name": member })]);
+        groupSelect.running = true;
+    }
+
+    Timer {
+        interval: 3000
+        repeat: true
+        running: root.status === "on" && root.mihomoSession
+        onTriggered: root.refreshProxyGroups()
+    }
+    Process {
+        id: groupRead
+        property string home
+        stdout: StdioCollector { id: groupOut }
+        onExited: code => {
+            if (root.status !== "on" || home !== root._mihomoHome || groupSelect.running)
+                return;
+            if (code !== 0)
+                return;
+            try {
+                var proxies = JSON.parse(groupOut.text).proxies;
+                var groups = root._mihomoGroupNames.map(name => proxies[name]).filter(item =>
+                    item && !item.hidden && Array.isArray(item.all)).map(item => ({
+                        "name": item.name, "type": item.type, "now": item.now || "", "all": item.all
+                    }));
+                if (JSON.stringify(root.proxyGroups) !== JSON.stringify(groups))
+                    root.proxyGroups = groups;
+            } catch (e) {
+                root.log("Mihomo returned invalid proxy groups");
+            }
+        }
+    }
+    Process {
+        id: groupSelect
+        property string home
+        onExited: code => {
+            if (root.status !== "on" || home !== root._mihomoHome)
+                return;
+            if (code !== 0)
+                root.groupError = root.tr("Не удалось переключить группу", "Could not switch the group");
+            Qt.callLater(root.refreshProxyGroups);
+        }
     }
 
     // ---- ping -----------------------------------------------------------------
@@ -1105,12 +1270,14 @@ gsettings set org.gnome.system.proxy.https port \"$7\" 2>/dev/null; true",
 
     // ---- settings setters -----------------------------------------------------
     function setMode(m) {
-        mode = m;
-        put("mode", m);
+        if (mode === m || status === "connecting")
+            return;
         if (status === "on") {
             _reconnect = true;
             disconnect();
         }
+        mode = m;
+        put("mode", m);
     }
     function setAutoconnect(v) { autoconnect = v; put("autoconnect", v); }
     function setPorts(socks, http) {
@@ -1230,7 +1397,9 @@ gsettings set org.gnome.system.proxy.https port \"$7\" 2>/dev/null; true",
                 root.xrayPath = r.xray;
             if (!root.singBoxPath && r.singbox)
                 root.singBoxPath = r.singbox;
+            root.mihomoPath = r.mihomo || "";
             root.missingBins = r.missing || [];
+            Qt.callLater(root.afterConfigs);
             if (root.missingBins.length)
                 root.log("not found: " + root.missingBins.join(", "));
             else
@@ -1267,52 +1436,35 @@ gsettings set org.gnome.system.proxy.https port \"$7\" 2>/dev/null; true",
         stdout: StdioCollector {
             id: fetchOut
         }
+        property string errorLine: ""
         stderr: SplitParser {
-            onRead: line => root.onFetchLine(line)
+            onRead: line => {
+                root.onFetchLine(line);
+                if (line && !line.startsWith("angelos-fetch "))
+                    fetchProc.errorLine = line;
+            }
         }
         onExited: code => {
             root.loadingSub = false;
             root.fetchPhase = "";
             root.fetchSubId = "";
-            if (code !== 0) {
-                root.message = root.tr("Не удалось получить подписку (curl ", "Could not fetch the subscription (curl ") + code + ")";
-                if (root.status !== "on")
+            var sub = root._fetchSub;
+            root._fetchSub = null;
+            if (sub && code !== 0) {
+                root.message = root.tr("Не удалось получить подписку", "Could not fetch the subscription")
+                    + (errorLine ? " · " + errorLine : " (" + code + ")");
+                if (root.status !== "on" && root.status !== "connecting")
                     root.status = "error";
-                root._queuedSub = null;
-                return;
-            }
-            var res = Sub.parseSubscription(fetchOut.text);
-            if (!res.configs.length) {
-                // name the reason: "not recognised" on its own left the user guessing
-                var why = "";
-                if (res.kind === "json-error")
-                    why = root.tr(": это JSON, но он повреждён", ": this is JSON but it is broken");
-                else if (res.kind === "bad-base64")
-                    why = root.tr(": это не base64 и не JSON", ": neither base64 nor JSON");
-                else if (res.kind === "empty-list")
-                    why = root.tr(": список ссылок пуст", ": the link list is empty");
-                else if (res.kind === "unsupported")
-                    why = root.tr(": серверы используют протоколы, которых нет в этом клиенте",
-                                   ": the servers use protocols this client does not have");
-                root.message = root.tr("Подписка не распознана", "Subscription not recognized") + why + (res.unsupported ? " (" + res.unsupported + ")" : "");
-                root.log("subscription not recognized: kind=" + res.kind + (res.error ? " " + res.error : ""));
-                return;
-            }
-            root._configs = res.configs;
-            root.servers = Sub.serversFrom(res.configs);
-            if (root._fetchSub) {
-                root.activeSubId = root._fetchSub.id;
-                root.put("activeSubId", root.activeSubId);
-                root.writeCache(root._fetchSub.id, fetchOut.text);
-                root._hdrSub = root._fetchSub.id;
-                hdrRead.command = ["cat", root.cacheDir + "/sub-" + root._fetchSub.id + ".hdr"];
+            } else if (sub && root.loadSubscriptionBody(sub, fetchOut.text)) {
+                root.activeSubId = sub.id;
+                root.put("activeSubId", sub.id);
+                root.writeCache(sub.id, fetchOut.text);
+                root._hdrSub = sub.id;
+                hdrRead.command = ["cat", root.cacheDir + "/sub-" + sub.id + ".hdr"];
                 hdrRead.running = true;
-                root._fetchSub = null;
+                root.message = "";
+                root.afterConfigs();
             }
-            if (root.selectedIndex >= root.servers.length)
-                root.selectedIndex = 0;
-            root.message = "";
-            root.afterConfigs();
             if (root._queuedSub) {
                 var next = root._queuedSub;
                 root._queuedSub = null;
@@ -1327,8 +1479,12 @@ gsettings set org.gnome.system.proxy.https port \"$7\" 2>/dev/null; true",
             if (code !== 0)
                 root.log("could not cache the subscription (exit " + code + ")");
             // a write that arrived while this one was busy still has to go out
-            if (root._subPending)
-                root.writeCache(root._subPending.id, root._subPending.raw);
+            if (root._subPending) {
+                var pending = root._subPending;
+                root._subPending = null;
+                if (root.subs.some(sub => sub.id === pending.id))
+                    root.writeCache(pending.id, pending.raw);
+            }
         }
     }
 
@@ -1346,22 +1502,17 @@ gsettings set org.gnome.system.proxy.https port \"$7\" 2>/dev/null; true",
 
     Process {
         id: cacheRead
+        property var sub
         stdout: StdioCollector {
             id: cacheOut
         }
         onExited: code => {
-            if (code === 0) {
-                var res = Sub.parseSubscription(cacheOut.text);
-                if (res.configs.length) {
-                    root._configs = res.configs;
-                    root.servers = Sub.serversFrom(res.configs);
-                    if (root.selectedIndex >= root.servers.length)
-                        root.selectedIndex = 0;
-                }
-            } else if (root._autoPending) {
+            if (!sub || sub.id !== root.activeSubId)
+                return;
+            if (code === 0 && root.loadSubscriptionBody(sub, cacheOut.text))
+                root.afterConfigs();
+            else if (root._autoPending)
                 root.refresh();
-            }
-            root.afterConfigs();
         }
     }
 
@@ -1389,6 +1540,11 @@ gsettings set org.gnome.system.proxy.https port \"$7\" 2>/dev/null; true",
     Process {
         id: runWrite
         onExited: code => {
+            if (root._disconnecting || root.status !== "connecting") {
+                if (root._disconnecting)
+                    root.finishStop();
+                return;
+            }
             if (code !== 0) {
                 root.fail(root.tr("Не удалось записать конфиг", "Could not write the config"));
                 return;
@@ -1428,7 +1584,9 @@ gsettings set org.gnome.system.proxy.https port \"$7\" 2>/dev/null; true",
 
     Process {
         id: coreProc
-        command: [root.xrayPath, "run", "-c", root.runPath]
+        command: root.mihomoSession
+            ? [root.mihomoPath, "-d", root._mihomoHome, "-f", root.runPath]
+            : [root.xrayPath, "run", "-c", root.runPath]
         environment: ({
             "XRAY_LOCATION_ASSET": root.assetDir
         })
@@ -1436,18 +1594,18 @@ gsettings set org.gnome.system.proxy.https port \"$7\" 2>/dev/null; true",
             onRead: line => {
                 if (!line)
                     return;
-                root.log("xray: " + line);
+                root.log((root.mihomoSession ? "mihomo: " : "xray: ") + line);
                 if (line.indexOf("[Warning]") < 0)
                     root._coreErr = line;
             }
         }
         onStarted: {
-            root.log("xray process started");
+            root.log((root.mihomoSession ? "mihomo" : "xray") + " process started");
             root.readyTicks = 0;
             readyTimer.running = true;
         }
         onExited: code => {
-            root.log("xray process exited (code " + code + ")");
+            root.log((root.mihomoSession ? "mihomo" : "xray") + " process exited (code " + code + ")");
             readyTimer.running = false;
             if (root._stopping) {
                 root._stopping = false;
@@ -1497,7 +1655,7 @@ gsettings set org.gnome.system.proxy.https port \"$7\" 2>/dev/null; true",
 
     Process {
         id: portCheck
-        command: ["ss", "-ltnH"]
+        command: root.mihomoSession ? root.controllerCommand("/version") : ["ss", "-ltnH"]
         stdout: StdioCollector {
             id: portOut
         }
@@ -1505,9 +1663,9 @@ gsettings set org.gnome.system.proxy.https port \"$7\" 2>/dev/null; true",
             // This check is in flight while the user can cancel. Without the guard a
             // cancelled connect still reached coreReady() -> `pkexec up`, which raised a TUN
             // nobody was tracking: status "off", no UI state, and downProc never fired.
-            if (root.status !== "connecting")
+            if (root.status !== "connecting" || root._disconnecting || !coreProc.running)
                 return;
-            if (portOut.text.indexOf(":" + root.socksPort + " ") < 0)
+            if (code !== 0 || (!root.mihomoSession && portOut.text.indexOf(":" + root.socksPort + " ") < 0))
                 return;
             readyTimer.running = false;
             root.coreReady();
@@ -1579,7 +1737,7 @@ gsettings set org.gnome.system.proxy.https port \"$7\" 2>/dev/null; true",
                 // where to put the binary
                 root.fail(root.tr("Не найден sing-box — TUN-режим не может работать. Поставь его или используй режим прокси.",
                     "sing-box not found — TUN mode cannot work. Install it, or use proxy mode."));
-            } else if (root.missingBins.indexOf("xray") >= 0
+            } else if (!root.mihomoSession && root.missingBins.indexOf("xray") >= 0
                        && ((root.currentServer || {}).engine || "xray") !== "sing-box") {
                 // only worth saying when Xray is the engine that was actually needed; a
                 // Hysteria server runs on sing-box, so a missing Xray is not its problem
