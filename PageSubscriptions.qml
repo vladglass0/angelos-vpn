@@ -106,6 +106,28 @@ Column {
         // machine identifier across screenshots for no benefit.
     }
 
+    PxGroup {
+        width: parent.width
+        title: I18n.t("Обновление подписки", "Subscription refresh")
+        icon: "refresh"
+
+        SettingRow {
+            label: I18n.t("Обновлять активную подписку каждые 6 часов", "Refresh active subscription every 6 hours")
+            PxToggle {
+                checked: Vpn.autoRefreshSubscriptions
+                onToggled: checked => Vpn.setAutoRefreshSubscriptions(checked)
+            }
+        }
+
+        PxText {
+            width: parent.width
+            wrapMode: Text.Wrap
+            dim: true
+            text: I18n.t("Обновлённый профиль применяется при следующем подключении.",
+                         "The updated profile takes effect on the next connection.")
+        }
+    }
+
     function addSubscription() {
         if (urlField.text.trim().length === 0)
             return;

@@ -4,11 +4,19 @@ import qs.config
 import qs.services
 import qs.widgets
 import "."
+import "Fmt.js" as Fmt
 
 Column {
     id: root
     width: parent ? parent.width : Skin.px(540)
     spacing: Skin.spacing
+
+    function memberLabel(name) {
+        var delay = Vpn.proxyDelays["proxy:" + name];
+        if (delay === undefined)
+            return name;
+        return name + " · " + (delay < 0 ? I18n.t("нет ответа", "no response") : Fmt.ping(delay));
+    }
 
     PxText {
         width: parent.width
@@ -59,7 +67,7 @@ Column {
                     width: parent.width
                     visible: card.selectable
                     enabled: Vpn.status === "on" && !Vpn.changingGroup
-                    model: card.modelData.all
+                    model: card.modelData.all.map(name => ({ label: root.memberLabel(name), value: name }))
                     currentValue: card.modelData.now
                     placeholder: I18n.t("Выбрать маршрут", "Choose route")
                     onActivated: value => Vpn.selectGroupMember(card.modelData.name, value)
@@ -69,7 +77,18 @@ Column {
                     width: parent.width
                     wrapMode: Text.Wrap
                     visible: !card.selectable
-                    text: card.modelData.now || card.modelData.all.join(", ")
+                    text: root.memberLabel(card.modelData.now || card.modelData.name)
+                }
+
+                PxCombo {
+                    width: parent.width
+                    enabled: Vpn.status === "on" && !Vpn.pingingProxy
+                    model: (card.modelData.all.length ? card.modelData.all : [card.modelData.name])
+                        .map(name => ({ label: root.memberLabel(name), value: name }))
+                    placeholder: Vpn.pingingProxy
+                        ? I18n.t("Измеряю задержку…", "Measuring latency…")
+                        : I18n.t("Проверить задержку сервера…", "Check server latency…")
+                    onActivated: value => Vpn.pingProxy(value)
                 }
             }
         }

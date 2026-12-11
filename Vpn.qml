@@ -311,6 +311,8 @@ Singleton {
         loaded = true;
         mode = get("mode", "proxy");
         autoconnect = get("autoconnect", false);
+        autoRefreshSubscriptions = get("autoRefreshSubscriptions", false);
+        subscriptionUpdatedAt = get("subscriptionUpdatedAt", {}) || {};
         systemProxy = get("systemProxy", false);
         killSwitch = get("killSwitch", false);
         splitOn = get("splitOn", false);
@@ -404,7 +406,32 @@ Singleton {
     }
 
     // ---- subscriptions --------------------------------------------------------
-    function refresh(sub) {
+    property bool autoRefreshSubscriptions: false
+    property var subscriptionUpdatedAt: ({})
+    property double _autoRefreshRetryAt: 0
+
+    function setAutoRefreshSubscriptions(enabled) {
+        autoRefreshSubscriptions = enabled;
+        put("autoRefreshSubscriptions", enabled);
+    }
+
+    Timer {
+        interval: 60000
+        triggeredOnStart: true
+        repeat: true
+        running: root.loaded && root._cacheReady && root.autoRefreshSubscriptions && !!root.activeSub
+        onTriggered: {
+            var now = Date.now();
+            var updated = root.subscriptionUpdatedAt[root.activeSubId] || 0;
+            if (!root.loadingSub && root.status !== "connecting" && now >= root._autoRefreshRetryAt
+                    && now - updated >= 6 * 60 * 60 * 1000) {
+                root._autoRefreshRetryAt = now + 5 * 60 * 1000;
+                root.refresh(root.activeSub, true);
+            }
+        }
+    }
+
+    function refresh(sub, automatic) {
         var s = sub || activeSub;
         if (!s) {
             message = tr("Сначала добавь подписку", "Add a subscription first");
@@ -427,6 +454,7 @@ Singleton {
         var fetch = s.clash ? ["python3", plugDir + "mihomo_profile.py"] : ["sh", plugDir + "fetch.sh"];
         fetchProc.command = fetch.concat([s.url, cacheDir + "/sub-" + s.id + ".hdr", h]);
         fetchProc.errorLine = "";
+        fetchProc.automatic = automatic === true;
         fetchProc.running = true;
     }
 
@@ -608,6 +636,7 @@ Singleton {
         _disconnecting = false;
         _mihomoHome = "";
         proxyGroups = [];
+        proxyDelays = ({});
         groupError = "";
         if (clashProfile) {
             _mihomoHome = cacheDir + "/mihomo-" + activeSubId;
@@ -733,6 +762,8 @@ Singleton {
         finishStop();
     }
     function finishStop() {
+        if (proxyDelay.running)
+            proxyDelay.running = false;
         status = "off";
         message = "";
         upSpeed = 0;
@@ -1006,8 +1037,8 @@ Singleton {
             statsProc.running = true;
     }
 
-    function controllerCommand(endpoint) {
-        return ["curl", "-fsS", "--max-time", "4", "--unix-socket", _mihomoHome + "/api.sock",
+    function controllerCommand(endpoint, timeout) {
+        return ["curl", "-fsS", "--max-time", String(timeout || 4), "--unix-socket", _mihomoHome + "/api.sock",
             "--noproxy", "*", "http://localhost" + endpoint];
     }
     function refreshProxyGroups() {
@@ -1064,6 +1095,43 @@ Singleton {
             if (code !== 0)
                 root.groupError = root.tr("Не удалось переключить группу", "Could not switch the group");
             Qt.callLater(root.refreshProxyGroups);
+        }
+    }
+
+    property var proxyDelays: ({})
+    readonly property bool pingingProxy: proxyDelay.running
+
+    function pingProxy(name) {
+        if (!name || status !== "on" || !mihomoSession || proxyDelay.running)
+            return;
+        proxyDelay.home = _mihomoHome;
+        proxyDelay.proxyName = name;
+        proxyDelay.command = controllerCommand("/proxies/" + encodeURIComponent(name)
+            + "/delay?timeout=5000&url=" + encodeURIComponent("https://www.gstatic.com/generate_204"), 7);
+        proxyDelay.running = true;
+    }
+
+    Process {
+        id: proxyDelay
+        property string home
+        property string proxyName
+        stdout: StdioCollector { id: proxyDelayOut }
+        onExited: code => {
+            if (root.status !== "on" || home !== root._mihomoHome)
+                return;
+            var delay = -1;
+            if (code === 0) {
+                try {
+                    var value = JSON.parse(proxyDelayOut.text).delay;
+                    if (typeof value === "number" && value > 0)
+                        delay = value;
+                } catch (e) {
+                    root.log("Mihomo returned invalid latency");
+                }
+            }
+            var results = Object.assign({}, root.proxyDelays);
+            results["proxy:" + proxyName] = delay;
+            root.proxyDelays = results;
         }
     }
 
@@ -1452,6 +1520,7 @@ gsettings set org.gnome.system.proxy.https port \"$7\" 2>/dev/null; true",
             id: fetchOut
         }
         property string errorLine: ""
+        property bool automatic: false
         stderr: SplitParser {
             onRead: line => {
                 root.onFetchLine(line);
@@ -1465,15 +1534,21 @@ gsettings set org.gnome.system.proxy.https port \"$7\" 2>/dev/null; true",
             root.fetchSubId = "";
             var sub = root._fetchSub;
             root._fetchSub = null;
+            if (automatic && sub && sub.id !== root.activeSubId)
+                sub = null;
             if (sub && code !== 0) {
                 root.message = root.tr("Не удалось получить подписку", "Could not fetch the subscription")
                     + (errorLine ? " · " + errorLine : " (" + code + ")");
-                if (root.status !== "on" && root.status !== "connecting")
+                if (!automatic && root.status !== "on" && root.status !== "connecting")
                     root.status = "error";
             } else if (sub && root.loadSubscriptionBody(sub, fetchOut.text)) {
                 root.activeSubId = sub.id;
                 root.put("activeSubId", sub.id);
                 root.writeCache(sub.id, fetchOut.text);
+                var updated = Object.assign({}, root.subscriptionUpdatedAt);
+                updated[sub.id] = Date.now();
+                root.subscriptionUpdatedAt = updated;
+                root.put("subscriptionUpdatedAt", updated);
                 root._hdrSub = sub.id;
                 hdrRead.command = ["cat", root.cacheDir + "/sub-" + sub.id + ".hdr"];
                 hdrRead.running = true;
