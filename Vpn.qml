@@ -1,6 +1,7 @@
 pragma Singleton
 
 import QtQuick
+import QtQml.Models
 import Quickshell
 import Quickshell.Io
 import qs.config
@@ -206,6 +207,10 @@ Singleton {
 
     // ---- runtime --------------------------------------------------------------
     property string status: "off"              // off | connecting | on | error
+    onStatusChanged: {
+        if (status !== "on" && pingingProxy)
+            cancelProxyPings();
+    }
     property string message: ""
     property bool loadingSub: false
     property bool pinging: false
@@ -637,6 +642,7 @@ Singleton {
         _mihomoHome = "";
         proxyGroups = [];
         proxyDelays = ({});
+        _proxyNames = [];
         groupError = "";
         if (clashProfile) {
             _mihomoHome = cacheDir + "/mihomo-" + activeSubId;
@@ -762,8 +768,6 @@ Singleton {
         finishStop();
     }
     function finishStop() {
-        if (proxyDelay.running)
-            proxyDelay.running = false;
         status = "off";
         message = "";
         upSpeed = 0;
@@ -1075,6 +1079,21 @@ Singleton {
                 return;
             try {
                 var proxies = JSON.parse(groupOut.text).proxies;
+                var names = new Set();
+                for (var name of Object.keys(proxies)) {
+                    var item = proxies[name];
+                    if (Array.isArray(item.all)) {
+                        for (var member of item.all)
+                            names.add(member);
+                    } else {
+                        names.add(name);
+                    }
+                }
+                root._proxyNames = Array.from(names).filter(name => {
+                    var item = proxies[name];
+                    return !["DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"].includes(name)
+                        && (!item || !Array.isArray(item.all));
+                });
                 var groups = root._mihomoGroupNames.map(name => proxies[name]).filter(item =>
                     item && !item.hidden && Array.isArray(item.all)).map(item => ({
                         "name": item.name, "type": item.type, "now": item.now || "", "all": item.all
@@ -1099,44 +1118,83 @@ Singleton {
     }
 
     property var proxyDelays: ({})
-    readonly property bool pingingProxy: proxyDelay.running
+    property var _proxyNames: []
+    property var _proxyPingQueue: []
+    property int _proxyPingBatch: 0
+    property int proxyPingsTotal: 0
+    property int proxyPingsDone: 0
+    readonly property bool canPingProxies: status === "on" && mihomoSession && _proxyNames.length > 0
+    readonly property bool pingingProxy: proxyPingsDone < proxyPingsTotal
 
-    function pingProxy(name) {
-        if (!name || status !== "on" || !mihomoSession || proxyDelay.running)
+    function pingAllProxies() {
+        if (!canPingProxies || pingingProxy)
             return;
-        proxyDelay.home = _mihomoHome;
-        proxyDelay.proxyName = name;
-        proxyDelay.command = controllerCommand("/proxies/" + encodeURIComponent(name)
-            + "/delay?timeout=5000&url=" + encodeURIComponent("https://www.gstatic.com/generate_204"), 7);
-        proxyDelay.running = true;
+        _proxyPingBatch++;
+        _proxyPingQueue = _proxyNames.slice();
+        proxyPingsDone = 0;
+        proxyPingsTotal = _proxyPingQueue.length;
+        startProxyPings();
     }
 
-    Process {
-        id: proxyDelay
-        property string home
-        property string proxyName
-        stdout: StdioCollector { id: proxyDelayOut }
-        onExited: code => {
-            if (root.status !== "on" || home !== root._mihomoHome)
-                return;
-            var delay = -1;
-            if (code === 0) {
-                try {
-                    var value = JSON.parse(proxyDelayOut.text).delay;
-                    if (typeof value === "number" && value > 0)
-                        delay = value;
-                } catch (e) {
-                    root.log("Mihomo returned invalid latency");
+    function startProxyPings() {
+        for (var i = 0; i < proxyPingWorkers.count && _proxyPingQueue.length; i++) {
+            var worker = proxyPingWorkers.objectAt(i);
+            if (worker.running)
+                continue;
+            worker.proxyName = _proxyPingQueue.shift();
+            worker.batch = _proxyPingBatch;
+            worker.command = controllerCommand("/proxies/" + encodeURIComponent(worker.proxyName)
+                + "/delay?timeout=5000&url=" + encodeURIComponent("https://www.gstatic.com/generate_204"), 7);
+            worker.running = true;
+        }
+    }
+
+    function cancelProxyPings() {
+        _proxyPingBatch++;
+        _proxyPingQueue = [];
+        proxyPingsTotal = 0;
+        proxyPingsDone = 0;
+        for (var i = 0; i < proxyPingWorkers.count; i++)
+            proxyPingWorkers.objectAt(i).running = false;
+    }
+
+    Instantiator {
+        id: proxyPingWorkers
+        model: 8
+
+        delegate: Process {
+            property string proxyName
+            property int batch
+            stdout: StdioCollector { id: proxyDelayOut }
+
+            onExited: code => {
+                if (batch === root._proxyPingBatch && root.status === "on") {
+                    var delay = -1;
+                    if (code === 0) {
+                        try {
+                            var value = JSON.parse(proxyDelayOut.text).delay;
+                            if (typeof value === "number" && value > 0)
+                                delay = value;
+                        } catch (e) {
+                            root.log("Mihomo returned invalid latency");
+                        }
+                    }
+                    var results = Object.assign({}, root.proxyDelays);
+                    results["proxy:" + proxyName] = delay;
+                    root.proxyDelays = results;
+                    root.proxyPingsDone++;
                 }
+                Qt.callLater(root.startProxyPings);
             }
-            var results = Object.assign({}, root.proxyDelays);
-            results["proxy:" + proxyName] = delay;
-            root.proxyDelays = results;
         }
     }
 
     // ---- ping -----------------------------------------------------------------
     function pingAll() {
+        if (mihomoSession) {
+            pingAllProxies();
+            return;
+        }
         if (pinging || !servers.length)
             return;
         pinging = true;

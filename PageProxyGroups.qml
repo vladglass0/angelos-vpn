@@ -37,6 +37,15 @@ Column {
         text: Vpn.groupError
     }
 
+    PxButton {
+        visible: Vpn.proxyGroups.length > 0
+        enabled: Vpn.canPingProxies && !Vpn.pingingProxy
+        text: Vpn.pingingProxy
+            ? I18n.t("Проверено", "Checked") + " " + Vpn.proxyPingsDone + "/" + Vpn.proxyPingsTotal
+            : I18n.t("Проверить все серверы", "Check all servers")
+        onClicked: Vpn.pingAllProxies()
+    }
+
     Repeater {
         model: Vpn.proxyGroups
         delegate: SkinCard {
@@ -78,17 +87,6 @@ Column {
                     wrapMode: Text.Wrap
                     visible: !card.selectable
                     text: root.memberLabel(card.modelData.now || card.modelData.name)
-                }
-
-                PxCombo {
-                    width: parent.width
-                    enabled: Vpn.status === "on" && !Vpn.pingingProxy
-                    model: (card.modelData.all.length ? card.modelData.all : [card.modelData.name])
-                        .map(name => ({ label: root.memberLabel(name), value: name }))
-                    placeholder: Vpn.pingingProxy
-                        ? I18n.t("Измеряю задержку…", "Measuring latency…")
-                        : I18n.t("Проверить задержку сервера…", "Check server latency…")
-                    onActivated: value => Vpn.pingProxy(value)
                 }
             }
         }
