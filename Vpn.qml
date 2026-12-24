@@ -1079,21 +1079,17 @@ Singleton {
                 return;
             try {
                 var proxies = JSON.parse(groupOut.text).proxies;
-                var names = new Set();
-                for (var name of Object.keys(proxies)) {
-                    var item = proxies[name];
-                    if (Array.isArray(item.all)) {
-                        for (var member of item.all)
+                // A visible choice can itself be a hidden URLTest or another selector.
+                // Ask Mihomo to test that route by name, including the direct connection.
+                var names = new Set(Object.keys(proxies));
+                for (var group of Object.values(proxies)) {
+                    if (Array.isArray(group.all)) {
+                        for (var member of group.all)
                             names.add(member);
-                    } else {
-                        names.add(name);
                     }
                 }
-                root._proxyNames = Array.from(names).filter(name => {
-                    var item = proxies[name];
-                    return !["DIRECT", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"].includes(name)
-                        && (!item || !Array.isArray(item.all));
-                });
+                root._proxyNames = Array.from(names).filter(name =>
+                    !["GLOBAL", "REJECT", "REJECT-DROP", "PASS", "COMPATIBLE"].includes(name));
                 var groups = root._mihomoGroupNames.map(name => proxies[name]).filter(item =>
                     item && !item.hidden && Array.isArray(item.all)).map(item => ({
                         "name": item.name, "type": item.type, "now": item.now || "", "all": item.all
