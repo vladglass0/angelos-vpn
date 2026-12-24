@@ -14,6 +14,7 @@ Paths are reported as absolute, in the order most specific first, so a wrong bin
 import json
 import os
 import shutil
+import subprocess
 import sys
 
 # where an engine may live. Happ ships its own copies under /opt; a distribution or a manual
@@ -30,7 +31,8 @@ SEARCH = [
 
 ENGINES = {
     # a name in PATH, then the places it is usually installed to
-    "xray": ["xray", "/opt/happ/bin/core/xray", "/usr/local/bin/xray", "/usr/bin/xray"],
+    "xray": ["xray", "/opt/happ/bin/core/xray", "/usr/local/bin/xray", "/usr/bin/xray",
+             os.path.expanduser("~/.local/share/angelos-vpn/xray/xray")],
     "singbox": ["sing-box", "/opt/happ/bin/tun/sing-box",
                 "/usr/local/bin/sing-box", "/usr/bin/sing-box"],
 }
@@ -66,6 +68,18 @@ def find(name, extra):
     return shutil.which(name) or ""
 
 
+def accepts_legacy_xray(path):
+    endpoint = {"address": "127.0.0.1", "port": 443,
+                "users": [{"id": "11111111-2222-3333-4444-555555555555", "encryption": "none"}]}
+    config = {"outbounds": [{"protocol": "vless", "settings": {"vnext": [endpoint]}}]}
+    try:
+        result = subprocess.run([path, "run", "-test", "-format", "json", "-c", "stdin:"],
+                                input=json.dumps(config), text=True, capture_output=True, timeout=3)
+        return result.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def main():
     out = {"xray": "", "singbox": "",
            "mihomo": shutil.which("mihomo") or find("mihomo", [
@@ -76,6 +90,8 @@ def main():
         out[key] = path
         if not path:
             out["missing"].append(key)
+    if out["xray"]:
+        out["legacyXray"] = accepts_legacy_xray(out["xray"])
     for tool in DEPS:
         path = shutil.which(tool) or ""
         out["deps"][tool] = path

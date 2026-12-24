@@ -195,6 +195,7 @@ Singleton {
     // Found at startup by findbins.py; an empty path means the engine is not installed. The user
     // can still point these somewhere else in the settings, and that wins over the search.
     property string xrayPath: ""
+    property bool legacyXray: false
     property string singBoxPath: ""
     property var missingBins: []
     property var foundDeps: ({})
@@ -590,10 +591,18 @@ Singleton {
                 message = tr("Добавь подписку", "Add a subscription");
             return;
         }
-        if (mode === "tun" && !singBoxPath) {
+        if (selectedIndex < 0 || selectedIndex >= _configs.length)
+            selectedIndex = 0;
+        var needsXray = !clashProfile && !(mode === "tun" && (currentServer || {}).engine === "sing-box");
+        if ((mode === "tun" && !singBoxPath) || (needsXray && !xrayPath)) {
             if (binsChecked !== true) {
                 findBins.retryConnect = true;
                 findBins.running = true;
+            } else if (needsXray && !xrayPath) {
+                status = "error";
+                message = tr("Для этого сервера нужен Xray-core. Установи Xray и повтори подключение.",
+                             "This server requires Xray-core. Install Xray and reconnect.");
+                log(message);
             } else {
                 fail(tr("Не найден sing-box. Установи его для TUN или выбери режим прокси.",
                         "sing-box is missing. Install it for TUN or switch to proxy mode."));
@@ -604,8 +613,6 @@ Singleton {
             fail(tr("Для подписки Clash установи Mihomo или Koala Clash.", "Install Mihomo or Koala Clash to use a Clash subscription."));
             return;
         }
-        if (selectedIndex < 0 || selectedIndex >= _configs.length)
-            selectedIndex = 0;
         status = "connecting";
         message = tr("Проверяю порты…", "Checking ports…");
         _stopping = false;
@@ -683,6 +690,7 @@ Singleton {
             return;
         }
         var cfg = Sub.normalize(_configs[selectedIndex], {
+            "legacyXray": legacyXray,
             "socksPort": socksPort,
             "httpPort": httpPort,
             "apiPort": apiPort,
@@ -1534,6 +1542,7 @@ gsettings set org.gnome.system.proxy.https port \"$7\" 2>/dev/null; true",
                 root.xrayPath = r.xray;
             if (!root.singBoxPath && r.singbox)
                 root.singBoxPath = r.singbox;
+            root.legacyXray = !!r.legacyXray;
             root.mihomoPath = r.mihomo || "";
             root.missingBins = r.missing || [];
             Qt.callLater(root.afterConfigs);

@@ -475,6 +475,29 @@ function clone(o) {
 function normalize(cfg, opts) {
     var c = clone(cfg);
 
+    // Older cores still require the nested endpoint and user lists.
+    if (!opts.legacyXray) {
+        for (var ob of c.outbounds || []) {
+            var settings = ob.settings || {};
+            if (ob.protocol === "vless" || ob.protocol === "vmess") {
+                var endpoints = settings.vnext;
+                if (!endpoints || endpoints.length !== 1 || !endpoints[0])
+                    continue;
+                var users = endpoints[0].users;
+                if (!users || users.length !== 1)
+                    continue;
+                ob.settings = Object.assign({}, settings, endpoints[0], users[0]);
+                delete ob.settings.vnext;
+                delete ob.settings.users;
+            } else if (ob.protocol === "trojan" || ob.protocol === "shadowsocks") {
+                if (settings.servers && settings.servers.length === 1) {
+                    ob.settings = Object.assign({}, settings, settings.servers[0]);
+                    delete ob.settings.servers;
+                }
+            }
+        }
+    }
+
     // A subscription is remote input. It must never get to choose what this machine listens
     // on: the inbound list is built from scratch here, so neither the provider nor anyone who
     // can answer the subscription URL can smuggle in an extra inbound — an unauthenticated
